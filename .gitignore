@@ -1,0 +1,14 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Logged-in browser profiles (cookies, session tokens) - never commit
+browser-profile/
+edge-profile/
+
+# Local settings
+.env
