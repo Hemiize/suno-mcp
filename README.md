@@ -32,13 +32,15 @@ It is a patched fork of [suno-mcp 0.1.0](https://github.com/David-J-Shibley/suno
 
 | Tool | What it does |
 | :--- | :--- |
-| `suno_get_credits` | Credit balance and plan info |
-| `suno_get_recent` | Recent songs in your library, paged |
-| `suno_generate_song` | **Custom mode:** your lyrics + style tags, optional `vocal` (`male` / `female`) |
-| `suno_generate_from_description` | **Simple mode:** a description, Suno writes the lyrics |
-| `suno_check_status` | Status of one or more clip IDs |
-| `suno_wait_for_songs` | Waits up to 3 minutes until clips finish, returns audio URLs |
-| `suno_download_song` | Saves a finished clip as MP3 (default `~/Downloads/suno`) |
+| `suno_get_credits` | Credits left, monthly usage, plan, renewal date, downloads left |
+| `suno_get_recent` | Your library, newest first, 20 per page; optional `include_lyrics` |
+| `suno_generate_song` | **Custom mode:** your `lyrics` + `style` tags, optional `vocal` (`male` / `female`). Makes 2 songs |
+| `suno_generate_from_description` | **Simple mode:** a `description`, Suno writes lyrics and style. Makes 2 songs |
+| `suno_check_status` | One-shot look at specific song IDs: status, style, duration, lyrics, audio URL |
+| `suno_wait_for_songs` | Polls until the songs finish or fail (`max_wait_seconds`, default 240); returns `done: false` instead of an error on timeout |
+| `suno_download_song` | Saves a finished song as MP3 (default `~/Downloads/suno`); never overwrites unless `overwrite: true` |
+
+All arguments are flat (no `params` wrapper), every tool carries MCP annotations (read-only vs. spends credits), and results are trimmed to the fields that matter: a library page is ~19 KB instead of ~210 KB, the credit check ~0.3 KB instead of ~30 KB.
 
 A typical run: `suno_generate_song` → `suno_wait_for_songs` → `suno_download_song`. Covers, extends and stems are not supported.
 
@@ -161,6 +163,7 @@ It only talks to `suno.com`, `studio-api.prod.suno.com` and `cdn1.suno.ai`.
 | Browser | Removed `--disable-blink-features=AutomationControlled` and the fixed debug port on the launched browser |
 | Captcha | Removed the raw CDP click and React handler fallback that targeted hCaptcha. Now one plain click, then a wait for you |
 | Cookies | The consent banner is rejected instead of accepted |
+| Tools | Flat arguments with limits and examples, annotations, server instructions, compact results, `done: false` on timeout, safe downloads |
 | Deps | Pins `mcp<2` (mcp 2.x renamed FastMCP) and `playwright==1.65.0` |
 
 ## Limits

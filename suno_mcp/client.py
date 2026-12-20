@@ -14,6 +14,41 @@ from .browser import get_browser_session
 from .config import SUNO_API_BASE
 
 
+DONE_STATUSES = ("complete", "streaming")
+FAILED_STATUSES = ("error",)
+
+
+def audio_url_for(clip: dict[str, Any]) -> str:
+    """Playable MP3 URL. The feed's audio_url is sometimes a placeholder (…/api/forbidden), so fall back to the CDN."""
+    url = clip.get("audio_url") or ""
+    return url if "cdn" in url else f"https://cdn1.suno.ai/{clip['id']}.mp3"
+
+
+def summarize_clip(clip: dict[str, Any], *, lyrics: bool = False) -> dict[str, Any]:
+    """The fields worth showing, out of the ~7 KB Suno returns per clip."""
+    meta = clip.get("metadata") or {}
+    status = clip.get("status")
+    out: dict[str, Any] = {
+        "id": clip.get("id"),
+        "title": clip.get("title"),
+        "status": status,
+        "created_at": clip.get("created_at"),
+        "duration_s": round(meta["duration"], 1) if isinstance(meta.get("duration"), (int, float)) else None,
+        "style": meta.get("tags"),
+        "excluded_styles": meta.get("negative_tags") or None,
+        "model": clip.get("major_model_version") or clip.get("model_name"),
+        "is_public": clip.get("is_public"),
+        "suno_url": f"https://suno.com/song/{clip.get('id')}",
+    }
+    if status in DONE_STATUSES:
+        out["audio_url"] = audio_url_for(clip)
+    if status in FAILED_STATUSES or meta.get("error_message"):
+        out["error"] = meta.get("error_message") or meta.get("error_type") or "generation failed"
+    if lyrics:
+        out["lyrics"] = meta.get("prompt")
+    return {k: v for k, v in out.items() if v is not None}
+
+
 class SunoClient:
     """Authenticated client for studio-api.prod.suno.com."""
 
@@ -151,43 +186,34 @@ class SunoClient:
         ids: list[str],
         max_wait: int = 180,
         poll_interval: int = 5,
-    ) -> list[dict[str, Any]]:
+    ) -> dict[str, Any]:
+        """Poll until every clip is finished or failed. Returns {"done": bool, "songs": [summaries]}; never raises on timeout."""
         import asyncio
 
         deadline = time.time() + max_wait
-        while time.time() < deadline:
-            status = await self.get_song_status(ids)
-            clips = status if isinstance(status, list) else status.get("clips", status)
-            if isinstance(clips, list) and clips:
-                done = all(c.get("status") in ("complete", "streaming") for c in clips)
-                if done:
-                    return [
-                        {
-                            "id": c["id"],
-                            "title": c.get("title"),
-                            "audio_url": c.get("audio_url"),
-                            "image_url": c.get("image_url"),
-                            "status": c.get("status"),
-                            "suno_url": f"https://suno.com/song/{c['id']}",
-                        }
-                        for c in clips
-                    ]
+        clips: list[dict[str, Any]] = []
+        while True:
+            clips = self.clips_from_status(await self.get_song_status(ids))
+            settled = clips and all(c.get("status") in DONE_STATUSES + FAILED_STATUSES for c in clips)
+            if settled or time.time() >= deadline:
+                break
             await asyncio.sleep(poll_interval)
+        return {"done": bool(settled), "songs": [summarize_clip(c) for c in clips]}
 
-        raise TimeoutError(f"Songs not ready after {max_wait}s: {ids}")
+    @staticmethod
+    def clips_from_status(status: Any) -> list[dict[str, Any]]:
+        clips = status if isinstance(status, list) else (status or {}).get("clips", [])
+        return [c for c in clips if isinstance(c, dict) and c.get("id")]
 
-    async def download_song(self, song_id: str, folder: str, filename: str | None = None) -> dict[str, Any]:
+    async def download_song(self, song_id: str, folder: str, filename: str | None = None, overwrite: bool = False) -> dict[str, Any]:
         status = await self.get_song_status([song_id])
-        clips = status if isinstance(status, list) else status.get("clips", [])
-        song = next((c for c in clips if c.get("id") == song_id), None)
+        song = next((c for c in self.clips_from_status(status) if c.get("id") == song_id), None)
         if not song:
-            raise RuntimeError(f"Song not found: {song_id}")
-        if song.get("status") not in ("complete", "streaming"):
-            raise RuntimeError(f"Song not ready. Status: {song.get('status')}")
+            raise RuntimeError(f"Song not found in your library: {song_id}")
+        if song.get("status") != "complete":
+            raise RuntimeError(f"Song not finished yet (status: {song.get('status')}). Run suno_wait_for_songs first.")
 
-        audio_url = song.get("audio_url") or f"https://cdn1.suno.ai/{song_id}.mp3"
-        if "cdn" not in audio_url:
-            audio_url = f"https://cdn1.suno.ai/{song_id}.mp3"
+        audio_url = audio_url_for(song)
 
         out_dir = Path(folder).expanduser()
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -196,6 +222,10 @@ class SunoClient:
         safe = "".join(ch if ch.isalnum() or ch in "-_ " else "" for ch in base)
         safe = "-".join(safe.split()).lower() or song_id
         out_path = out_dir / f"{safe}.mp3"
+        n = 2
+        while out_path.exists() and not overwrite:
+            out_path = out_dir / f"{safe}-{n}.mp3"
+            n += 1
 
         async with httpx.AsyncClient(timeout=120.0) as dl:
             resp = await dl.get(audio_url)
